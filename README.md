@@ -1,6 +1,10 @@
-# 🦀 rustarthoolbox-c
+<p align="center">
+  <img src="docs/logo.png" alt="rustarthoolbox-c: a rocket-powered toolbox" width="720">
+</p>
 
-### A faster, bug-free version of Arthoolbox, partially formally verified by Lean! Rust core with C bindings.
+<h1 align="center">rustarthoolbox-c</h1>
+
+<h3 align="center">A faster, bug-free version of Arthoolbox, partially formally verified by Lean! Rust core with C bindings.</h3>
 
 Drop-in replacement for [arthoolbox-c](https://github.com/ArthurVal/arthoolbox-c)
 (upstream commit `729234f`): same headers (`include/atb/*.h`), same exported
