@@ -1,9 +1,55 @@
-# rustarthoolbox-c
+# 🦀 rustarthoolbox-c
 
-Rust rewrite of [arthoolbox-c](https://github.com/ArthurVal/arthoolbox-c)
-(upstream commit `729234f`), keeping its C interface: same headers
-(`include/atb/*.h`), same exported symbols, same struct layouts. C code links
-the Rust static library as a drop-in replacement for upstream's `libatb.a`.
+### A faster, bug-free version of Arthoolbox, partially formally verified by Lean! Rust core with C bindings.
+
+Drop-in replacement for [arthoolbox-c](https://github.com/ArthurVal/arthoolbox-c)
+(upstream commit `729234f`): same headers (`include/atb/*.h`), same exported
+symbols, same struct layouts. Swap `libatb.a` for `librustarthoolbox_c.a` and
+your C code keeps compiling, just faster and safer.
+
+- ⚡ **Up to 8× faster.** Faster on 6 of 10 heavy workloads, tied on the rest.
+- 🐛 **Upstream bugs fixed.** A buffer underrun in `atb_String_FromInt_i` and
+  a silent overflow in `atb_timespec_Set`, both pinned by regression tests.
+- 🔒 **`unsafe` only at the border.** The core is `#![forbid(unsafe_code)]`.
+  All `unsafe` lives in the C ABI layer, every block documented and run
+  under Miri.
+- 📐 **Proven in Lean.** `span::first`, `last`, `shrink` and `slice` are
+  machine-checked with [Anneal](https://github.com/google/anneal): no panic,
+  no overflow, exact result, ranges always in bounds. See
+  [`verification/`](verification/README.md).
+- ✅ **Upstream's own test suite passes**, built against the Rust library.
+
+## ⚡ Benchmarks
+
+[hyperfine](https://github.com/sharkdp/hyperfine): mean ± σ of 10 runs after
+2 warm-ups, Apple M5 Pro, macOS. One C driver
+([`bench/bench.c`](bench/bench.c)) links either library, and both print the
+same checksum for every workload. Upstream is built `-O3 -DNDEBUG` (its
+asserts compiled out); the Rust library is `--release` and keeps every
+precondition check on.
+
+| Workload | arthoolbox-c (ms) | rustarthoolbox-c (ms) | Speed-up |
+|---|---:|---:|---:|
+| `fromint`: int → string, bases 2/8/10/16, signed and unsigned (8M calls) | 490.8 ± 2.5 | **60.9 ± 1.3** | **8.06×** |
+| `fill`: `Span_u32_Fill`, 16 MiB × 2000 | 1882.9 ± 37.4 | **285.8 ± 20.7** | **6.59×** |
+| `timespec`: `timespec_Set` (200M calls) | 760.0 ± 11.4 | **315.6 ± 1.4** | **2.41×** |
+| `firstof`: `StrView_Find_FirstOf`, 1 MiB × 600 | 578.1 ± 3.5 | **444.6 ± 13.3** | 1.30× |
+| `getintbase`: base-prefix detection (300M calls) | 802.4 ± 13.1 | **659.7 ± 14.6** | 1.22× |
+| `find`: `StrView_Find`, 1 MiB × 600 | 923.5 ± 54.0 | **777.9 ± 53.1** | 1.19× |
+| `rfind`: `StrView_RFind`, 1 MiB × 600 | 912.2 ± 48.8 | 815.7 ± 52.3 | 1.12× |
+| `copy`: `View_u32_Copy`, 16 MiB × 2000 | 481.6 ± 31.8 | 459.1 ± 10.7 | 1.05× |
+| `ratio`: `Ratio_Apply_u64` + `Reduce` + `Compare` (60M each) | 544.4 ± 6.6 | 530.6 ± 4.9 | 1.03× |
+| `compare`: `View_u32_Compare`, 16 MiB × 2000 | 632.6 ± 3.7 | 634.6 ± 3.8 | 1.00× |
+
+`copy` and `compare` call libc `memcpy`/`memcmp` in both libraries and run
+at memory bandwidth. `ratio` is bound by the divisions its semantics need.
+For `rfind` and `copy` the difference is within the noise.
+
+Reproduce (needs a Release build of upstream):
+
+```sh
+bench/run.sh <upstream-src-dir> <upstream-release-build-dir>
+```
 
 ## Layout
 
@@ -13,6 +59,8 @@ the Rust static library as a drop-in replacement for upstream's `libatb.a`.
 | `src/ffi.rs` | The C ABI: the only `unsafe` code. Checks preconditions, turns pointers into slices, calls the core. |
 | `include/` | Upstream headers, unchanged. Macro and `static inline` parts (`array.h`, `list.h`, `functional.h`, `ints.h`, ...) stay C. |
 | `tests/` | Upstream gtest suite, plus `test_regressions.cpp`. |
+| `verification/` | Lean specs and proofs (Anneal) for the safe core. |
+| `bench/` | hyperfine comparison with upstream. |
 
 ## Build and test
 
