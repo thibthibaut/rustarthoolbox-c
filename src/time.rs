@@ -13,26 +13,34 @@ fn stamp_to_ns(stamp: u64, to_sec: Ratio) -> Option<u64> {
     ratio::apply_u64(ratio::reduce(ratio::div(to_sec, NS)?), stamp)
 }
 
-/// `(tv_sec, tv_nsec)` for `stamp * to_sec` seconds, or `None` on overflow.
-/// Requires `to_sec.den != 0`. Upstream reported success even when the
-/// nanosecond conversion overflowed.
+/// `(tv_sec, tv_nsec)` for `stamp * to_sec` seconds.
+///
+/// Returns `None` on overflow or when `to_sec.den == 0`. Upstream reported
+/// success even when the nanosecond conversion overflowed.
+#[must_use]
 pub fn timespec_from(stamp: u64, to_sec: Ratio) -> Option<(i64, i64)> {
     if ratio::ge(to_sec, ONE) {
         let sec = i64::try_from(ratio::apply_u64(to_sec, stamp)?).ok()?;
         return Some((sec, 0));
     }
     let ns = stamp_to_ns(stamp, to_sec)?;
-    // Both casts are lossless: u64::MAX / 1e9 < i64::MAX and rem < 1e9.
-    Some(((ns / NS_PER_SEC) as i64, (ns % NS_PER_SEC) as i64))
+    Some((
+        i64::try_from(ns / NS_PER_SEC).ok()?,
+        i64::try_from(ns % NS_PER_SEC).ok()?,
+    ))
 }
 
 #[cfg(test)]
+#[expect(clippy::missing_panics_doc, reason = "tests panic on failure")]
 mod tests {
     use super::*;
 
     #[test]
     fn converts() {
-        assert_eq!(timespec_from(1500, Ratio { num: 1, den: 1000 }), Some((1, 500_000_000)));
+        assert_eq!(
+            timespec_from(1500, Ratio { num: 1, den: 1000 }),
+            Some((1, 500_000_000))
+        );
         assert_eq!(timespec_from(3, Ratio { num: 60, den: 1 }), Some((180, 0)));
         assert_eq!(timespec_from(42, NS), Some((0, 42)));
     }

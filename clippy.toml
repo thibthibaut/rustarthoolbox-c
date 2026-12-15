@@ -1,0 +1,8 @@
+msrv = "1.88"
+# Lint private items too: the C ABI functions are `pub(crate)`.
+check-private-items = true
+# Tests may panic freely.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

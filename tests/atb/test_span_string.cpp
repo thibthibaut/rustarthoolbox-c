@@ -40,17 +40,17 @@ TEST(AtbSpanStringTest, FromNullTerminated) {
 }
 
 TEST(AtbSpanStringDeathTest, StartsWith) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_StartsWith(atb_StrView_From_StrLiteral("Coucou"),
                              K_ATB_ANYSPAN_INVALID),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_StartsWith(K_ATB_ANYSPAN_INVALID,
                              atb_StrView_From_StrLiteral("Coucou")),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_StartsWith(K_ATB_ANYSPAN_INVALID, K_ATB_ANYSPAN_INVALID),
       "IsValid");
 }
@@ -86,17 +86,17 @@ TEST(AtbSpanStringTest, StartsWith) {
 }
 
 TEST(AtbSpanStringDeathTest, EndsWith) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_EndsWith(atb_StrView_From_StrLiteral("Chocolatine"),
                            K_ATB_ANYSPAN_INVALID),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_EndsWith(K_ATB_ANYSPAN_INVALID,
                            atb_StrView_From_StrLiteral("Chocolatine")),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_EndsWith(K_ATB_ANYSPAN_INVALID, K_ATB_ANYSPAN_INVALID),
       "IsValid");
 }
@@ -132,17 +132,17 @@ TEST(AtbSpanStringTest, EndsWith) {
 }
 
 TEST(AtbSpanStringDeathTest, Find) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find(atb_StrView_From_StrLiteral("Chocolatine"),
                        K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find(K_ATB_ANYSPAN_INVALID,
                        atb_StrView_From_StrLiteral("Chocolatine"), NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find(K_ATB_ANYSPAN_INVALID, K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 }
@@ -200,17 +200,17 @@ TEST(AtbSpanStringTest, Find) {
 }
 
 TEST(AtbSpanStringDeathTest, RFind) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_RFind(atb_StrView_From_StrLiteral("Chocolatine"),
                         K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_RFind(K_ATB_ANYSPAN_INVALID,
                         atb_StrView_From_StrLiteral("Chocolatine"), NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_RFind(K_ATB_ANYSPAN_INVALID, K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 }
@@ -268,17 +268,17 @@ TEST(AtbSpanStringTest, RFind) {
 }
 
 TEST(AtbSpanStringDeathTest, Find_FirstOf) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find_FirstOf(atb_StrView_From_StrLiteral("Chocolatine"),
                                K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_FirstOf(
+  EXPECT_DEATH(atb_StrView_Find_FirstOf(
                          K_ATB_ANYSPAN_INVALID,
                          atb_StrView_From_StrLiteral("Chocolatine"), NULL),
                      "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_FirstOf(K_ATB_ANYSPAN_INVALID,
+  EXPECT_DEATH(atb_StrView_Find_FirstOf(K_ATB_ANYSPAN_INVALID,
                                               K_ATB_ANYSPAN_INVALID, NULL),
                      "IsValid");
 }
@@ -332,17 +332,17 @@ TEST(AtbSpanStringTest, Find_FirstOf) {
 }
 
 TEST(AtbSpanStringDeathTest, Find_FirstNotOf) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find_FirstNotOf(atb_StrView_From_StrLiteral("Chocolatine"),
                                   K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_FirstNotOf(
+  EXPECT_DEATH(atb_StrView_Find_FirstNotOf(
                          K_ATB_ANYSPAN_INVALID,
                          atb_StrView_From_StrLiteral("Chocolatine"), NULL),
                      "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_FirstNotOf(K_ATB_ANYSPAN_INVALID,
+  EXPECT_DEATH(atb_StrView_Find_FirstNotOf(K_ATB_ANYSPAN_INVALID,
                                                  K_ATB_ANYSPAN_INVALID, NULL),
                      "IsValid");
 }
@@ -396,17 +396,17 @@ TEST(AtbSpanStringTest, Find_FirstNotOf) {
 }
 
 TEST(AtbSpanStringDeathTest, Find_LastOf) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find_LastOf(atb_StrView_From_StrLiteral("Chocolatine"),
                               K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find_LastOf(K_ATB_ANYSPAN_INVALID,
                               atb_StrView_From_StrLiteral("Chocolatine"), NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_LastOf(K_ATB_ANYSPAN_INVALID,
+  EXPECT_DEATH(atb_StrView_Find_LastOf(K_ATB_ANYSPAN_INVALID,
                                              K_ATB_ANYSPAN_INVALID, NULL),
                      "IsValid");
 }
@@ -460,17 +460,17 @@ TEST(AtbSpanStringTest, Find_LastOf) {
 }
 
 TEST(AtbSpanStringDeathTest, Find_LastNotOf) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_StrView_Find_LastNotOf(atb_StrView_From_StrLiteral("Chocolatine"),
                                  K_ATB_ANYSPAN_INVALID, NULL),
       "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_LastNotOf(
+  EXPECT_DEATH(atb_StrView_Find_LastNotOf(
                          K_ATB_ANYSPAN_INVALID,
                          atb_StrView_From_StrLiteral("Chocolatine"), NULL),
                      "IsValid");
 
-  EXPECT_DEBUG_DEATH(atb_StrView_Find_LastNotOf(K_ATB_ANYSPAN_INVALID,
+  EXPECT_DEATH(atb_StrView_Find_LastNotOf(K_ATB_ANYSPAN_INVALID,
                                                 K_ATB_ANYSPAN_INVALID, NULL),
                      "IsValid");
 }

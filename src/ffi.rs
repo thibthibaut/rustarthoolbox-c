@@ -1,15 +1,44 @@
-//! C ABI of `include/atb/*.h`. Only module allowed to use `unsafe`.
+//! C ABI of `include/atb/*.h`. The only module allowed to use `unsafe`.
 //!
 //! Upstream's `assert()` preconditions are kept with the same messages, but
-//! they are always on: a violated precondition aborts (panic = "abort")
-//! instead of being undefined behaviour in release builds.
+//! they are always on: a violated precondition aborts (`panic = "abort"`, and
+//! `extern "C"` never unwinds) instead of being undefined behaviour with
+//! `NDEBUG`.
+//!
+//! The caller-side requirements listed under `# Safety` are the C contract:
+//! the C compiler cannot check them, and Rust trusts them.
 
-use core::ffi::{c_char, c_int, c_long, c_void};
-use core::mem::size_of;
-use core::ptr;
+use core::ffi::{CStr, c_char, c_int, c_long, c_void};
+use core::num::NonZeroUsize;
+use core::{ptr, slice};
 
 use crate::ratio::{self, Ratio};
-use crate::{span, string, time};
+use crate::string::{self, Base};
+use crate::{span, time};
+
+/* ABI checks ***************************************************************/
+
+#[cfg(target_endian = "big")]
+compile_error!("CopyOpt assumes bit-fields allocated from the LSB (little-endian GCC/Clang)");
+
+const _: () = {
+    assert!(
+        size_of::<c_int>() == 4,
+        "ATB enums are passed as 32-bit ints"
+    );
+    assert!(size_of::<Error>() == 8, "struct atb_Error");
+    assert!(size_of::<CopyOpt>() == 4, "atb_View_Copy_Opt_t");
+    assert!(size_of::<Ratio>() == 8, "struct atb_Ratio");
+    assert!(size_of::<Timespec>() == 16, "struct timespec (LP64)");
+    assert!(
+        size_of::<Span<u8>>() == 2 * size_of::<usize>(),
+        "span struct"
+    );
+    assert!(
+        size_of::<Allocator>() == 4 * size_of::<*const c_void>(),
+        "struct atb_Allocator"
+    );
+};
 
 /* errno ********************************************************************/
 
@@ -25,7 +54,7 @@ const EOVERFLOW: i32 = 75;
 
 /// `struct atb_Error`.
 #[repr(C)]
-pub struct Error {
+pub(crate) struct Error {
     category: u8,
     code: i32,
 }
@@ -33,8 +62,12 @@ pub struct Error {
 const K_ATB_ERROR_GENERIC: u8 = 1;
 
 /// `atb_GenericError_Set`: a NULL `err` means the error is ignored.
+///
+/// # Safety
+///
+/// `err` must be NULL or valid for writes.
 unsafe fn set_generic_error(err: *mut Error, code: i32) {
-    // SAFETY: caller passes NULL or a valid, writable atb_Error.
+    // SAFETY: the caller guarantees `err` is NULL or valid for writes.
     if let Some(err) = unsafe { err.as_mut() } {
         err.category = K_ATB_ERROR_GENERIC;
         err.code = code;
@@ -46,7 +79,7 @@ unsafe fn set_generic_error(err: *mut Error, code: i32) {
 /// `struct atb_Span_<T>` / `struct atb_StrSpan`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Span<T> {
+pub(crate) struct Span<T> {
     data: *mut T,
     size: usize,
 }
@@ -54,21 +87,35 @@ pub struct Span<T> {
 /// `struct atb_View_<T>` / `struct atb_StrView`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct View<T> {
+pub(crate) struct View<T> {
     data: *const T,
     size: usize,
 }
 
-/// `atb_View_Copy_Opt_t`: `unsigned truncate : 1; unsigned overlap : 1;`
-/// shortcut: assumes bit-fields are allocated from the LSB (GCC/Clang on
-/// little-endian targets), revisit for big-endian or MSVC.
+/// `atb_View_Copy_Opt_t`: `unsigned truncate : 1; unsigned overlap : 1;`.
+/// Bit order checked by the `target_endian` guard above.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct CopyOpt(u32);
+pub(crate) struct CopyOpt(u32);
+
+impl CopyOpt {
+    fn truncate(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    fn overlap(self) -> bool {
+        self.0 & 2 != 0
+    }
+}
 
 const K_ATB_SPAN_SHRINK_FRONT: c_int = 0;
 const K_ATB_SPAN_SHRINK_BACK: c_int = 1;
 
+/// `true` for `K_ATB_SPAN_SHRINK_FRONT`.
+///
+/// # Panics
+///
+/// If `dir` is not an `ATB_SPAN_SHRINK_DIR`.
 fn shrink_front(dir: c_int) -> bool {
     assert!(
         dir == K_ATB_SPAN_SHRINK_FRONT || dir == K_ATB_SPAN_SHRINK_BACK,
@@ -77,139 +124,187 @@ fn shrink_front(dir: c_int) -> bool {
     dir == K_ATB_SPAN_SHRINK_FRONT
 }
 
+/// `size_of::<T>()`, evaluated in `const` items only.
+///
+/// # Panics
+///
+/// At compile time, for zero-sized types.
+#[expect(clippy::panic, reason = "only evaluated at compile time")]
+const fn nonzero_size_of<T>() -> NonZeroUsize {
+    match NonZeroUsize::new(size_of::<T>()) {
+        Some(n) => n,
+        None => panic!("spans of zero-sized types are not supported"),
+    }
+}
+
 impl<T> View<T> {
+    fn into_view(self) -> Self {
+        self
+    }
+
     fn sub(self, (offset, size): span::Range) -> Self {
-        // `offset <= self.size` (span.rs), so this stays in (or one past) the span.
-        Self { data: self.data.wrapping_add(offset), size }
+        // `offset <= self.size` (span.rs), so the result stays in (or one
+        // past) the span; `wrapping_add` avoids an `unsafe` `add`.
+        Self {
+            data: self.data.wrapping_add(offset),
+            size,
+        }
     }
 
-    /// Bytes of a span whose validity was already asserted.
+    fn size_bytes(&self) -> usize {
+        self.size.wrapping_mul(size_of::<T>())
+    }
+
+    /// The span's memory as bytes, borrowed for as long as `self`.
     ///
-    /// SAFETY: `data` must point to `size` readable elements.
-    unsafe fn bytes<'a>(self) -> &'a [u8] {
-        unsafe { core::slice::from_raw_parts(self.data.cast(), self.size * size_of::<T>()) }
-    }
-
-    fn end_addr(self) -> usize {
-        self.data as usize + self.size * size_of::<T>()
+    /// # Safety
+    ///
+    /// `data` must be non-NULL and valid for reads of `size` elements, not
+    /// mutated while the slice is alive.
+    unsafe fn bytes(&self) -> &[u8] {
+        // SAFETY: the caller guarantees `data` is non-NULL and readable for
+        // `size * size_of::<T>()` bytes; `u8` has no alignment requirement.
+        unsafe { slice::from_raw_parts(self.data.cast::<u8>(), self.size_bytes()) }
     }
 }
 
 impl<T> Span<T> {
-    fn sub(self, range: span::Range) -> Self {
-        let v = View { data: self.data.cast_const(), size: self.size }.sub(range);
-        Self { data: v.data.cast_mut(), size: v.size }
+    fn into_view(self) -> View<T> {
+        View {
+            data: self.data.cast_const(),
+            size: self.size,
+        }
     }
-}
 
-/// Bytes of a view that may be invalid (NULL) only when empty.
-///
-/// SAFETY: when non-NULL, `data` must point to `size` readable bytes.
-unsafe fn bytes_or_empty<'a>(v: View<c_char>) -> &'a [u8] {
-    if v.size == 0 {
-        return &[];
+    fn sub(self, range: span::Range) -> Self {
+        let v = self.into_view().sub(range);
+        Self {
+            data: v.data.cast_mut(),
+            size: v.size,
+        }
     }
-    assert!(!v.data.is_null(), "data != NULL");
-    unsafe { v.bytes() }
 }
 
 /// Defines the out-of-line functions of `ATB_SPAN_DEFINE` for one struct.
 macro_rules! span_fns {
     ($name:literal, $S:ident, $T:ty, $ptr:ty) => {
         #[unsafe(export_name = concat!($name, "_From"))]
-        pub extern "C" fn from(data: $ptr, size: usize) -> $S<$T> {
+        pub(crate) extern "C" fn from(data: $ptr, size: usize) -> $S<$T> {
             $S { data, size }
         }
 
         #[unsafe(export_name = concat!($name, "_IsValid"))]
-        pub extern "C" fn is_valid(s: $S<$T>) -> bool {
+        pub(crate) extern "C" fn is_valid(s: $S<$T>) -> bool {
             !s.data.is_null()
         }
 
-        pub fn valid(s: $S<$T>) -> $S<$T> {
+        pub(crate) fn valid(s: $S<$T>) -> $S<$T> {
             assert!(is_valid(s), concat!($name, "_IsValid(span)"));
             s
         }
 
-        pub fn view(s: $S<$T>) -> View<$T> {
-            View { data: s.data as *const $T, size: s.size }
-        }
-
         #[unsafe(export_name = concat!($name, "_SizeBytes"))]
-        pub extern "C" fn size_bytes(s: $S<$T>) -> usize {
-            valid(s).size * size_of::<$T>()
+        pub(crate) extern "C" fn size_bytes(s: $S<$T>) -> usize {
+            valid(s).into_view().size_bytes()
         }
 
         #[unsafe(export_name = concat!($name, "_IsOverlapping"))]
-        pub extern "C" fn is_overlapping(l: $S<$T>, r: $S<$T>) -> bool {
-            let (l, r) = (view(valid(l)), view(valid(r)));
+        pub(crate) extern "C" fn is_overlapping(l: $S<$T>, r: $S<$T>) -> bool {
+            let (l, r) = (valid(l).into_view(), valid(r).into_view());
             let (lo, hi) = if l.data >= r.data { (r, l) } else { (l, r) };
-            lo.end_addr() > hi.data as usize
+            lo.data.addr().wrapping_add(lo.size_bytes()) > hi.data.addr()
         }
 
         #[unsafe(export_name = concat!($name, "_First"))]
-        pub extern "C" fn first(s: $S<$T>, n: usize) -> $S<$T> {
+        pub(crate) extern "C" fn first(s: $S<$T>, n: usize) -> $S<$T> {
             valid(s).sub(span::first(s.size, n))
         }
 
         #[unsafe(export_name = concat!($name, "_Last"))]
-        pub extern "C" fn last(s: $S<$T>, n: usize) -> $S<$T> {
+        pub(crate) extern "C" fn last(s: $S<$T>, n: usize) -> $S<$T> {
             valid(s).sub(span::last(s.size, n))
         }
 
         #[unsafe(export_name = concat!($name, "_Shrink"))]
-        pub extern "C" fn shrink(s: $S<$T>, n: usize, dir: c_int) -> $S<$T> {
+        pub(crate) extern "C" fn shrink(s: $S<$T>, n: usize, dir: c_int) -> $S<$T> {
             valid(s).sub(span::shrink(s.size, n, shrink_front(dir)))
         }
 
         #[unsafe(export_name = concat!($name, "_Slice"))]
-        pub extern "C" fn slice(s: $S<$T>, offset: usize, count: usize) -> $S<$T> {
+        pub(crate) extern "C" fn slice(s: $S<$T>, offset: usize, count: usize) -> $S<$T> {
             valid(s).sub(span::slice(s.size, offset, count))
         }
 
-        /// Shorter span first, then bytes (memcmp order), as upstream.
+        /// Shorter span first, then bytewise (`memcmp` order). Returns
+        /// -1/0/1, where upstream returned `memcmp`'s raw value.
         ///
-        /// SAFETY: both spans must point to `size` readable elements.
+        /// # Safety
+        ///
+        /// Both spans must be valid for reads of `size` elements.
         #[unsafe(export_name = concat!($name, "_Compare"))]
-        pub unsafe extern "C" fn compare(l: $S<$T>, r: $S<$T>) -> c_int {
-            let (l, r) = (view(valid(l)), view(valid(r)));
-            let ord = l.size.cmp(&r.size).then_with(|| unsafe { l.bytes().cmp(r.bytes()) });
-            ord as c_int
+        pub(crate) unsafe extern "C" fn compare(l: $S<$T>, r: $S<$T>) -> c_int {
+            let (l, r) = (valid(l).into_view(), valid(r).into_view());
+            let ord = l.size.cmp(&r.size).then_with(|| {
+                // SAFETY: `l` is non-NULL (asserted) and readable (caller).
+                let lb = unsafe { l.bytes() };
+                // SAFETY: `r` is non-NULL (asserted) and readable (caller).
+                let rb = unsafe { r.bytes() };
+                lb.cmp(rb)
+            });
+            c_int::from(ord as i8)
         }
 
-        /// SAFETY: as [`compare`].
+        /// # Safety
+        ///
+        /// See [`compare`].
         #[unsafe(export_name = concat!($name, "_Eq"))]
-        pub unsafe extern "C" fn eq(l: $S<$T>, r: $S<$T>) -> bool {
+        pub(crate) unsafe extern "C" fn eq(l: $S<$T>, r: $S<$T>) -> bool {
+            // SAFETY: same contract as `compare`.
             unsafe { compare(l, r) == 0 }
         }
 
-        /// SAFETY: as [`compare`].
+        /// # Safety
+        ///
+        /// See [`compare`].
         #[unsafe(export_name = concat!($name, "_Ne"))]
-        pub unsafe extern "C" fn ne(l: $S<$T>, r: $S<$T>) -> bool {
+        pub(crate) unsafe extern "C" fn ne(l: $S<$T>, r: $S<$T>) -> bool {
+            // SAFETY: same contract as `compare`.
             unsafe { compare(l, r) != 0 }
         }
 
-        /// SAFETY: as [`compare`].
+        /// # Safety
+        ///
+        /// See [`compare`].
         #[unsafe(export_name = concat!($name, "_Gt"))]
-        pub unsafe extern "C" fn gt(l: $S<$T>, r: $S<$T>) -> bool {
+        pub(crate) unsafe extern "C" fn gt(l: $S<$T>, r: $S<$T>) -> bool {
+            // SAFETY: same contract as `compare`.
             unsafe { compare(l, r) > 0 }
         }
 
-        /// SAFETY: as [`compare`].
+        /// # Safety
+        ///
+        /// See [`compare`].
         #[unsafe(export_name = concat!($name, "_Lt"))]
-        pub unsafe extern "C" fn lt(l: $S<$T>, r: $S<$T>) -> bool {
+        pub(crate) unsafe extern "C" fn lt(l: $S<$T>, r: $S<$T>) -> bool {
+            // SAFETY: same contract as `compare`.
             unsafe { compare(l, r) < 0 }
         }
 
-        /// SAFETY: as [`compare`].
+        /// # Safety
+        ///
+        /// See [`compare`].
         #[unsafe(export_name = concat!($name, "_Ge"))]
-        pub unsafe extern "C" fn ge(l: $S<$T>, r: $S<$T>) -> bool {
+        pub(crate) unsafe extern "C" fn ge(l: $S<$T>, r: $S<$T>) -> bool {
+            // SAFETY: same contract as `compare`.
             unsafe { compare(l, r) >= 0 }
         }
 
-        /// SAFETY: as [`compare`].
+        /// # Safety
+        ///
+        /// See [`compare`].
         #[unsafe(export_name = concat!($name, "_Le"))]
-        pub unsafe extern "C" fn le(l: $S<$T>, r: $S<$T>) -> bool {
+        pub(crate) unsafe extern "C" fn le(l: $S<$T>, r: $S<$T>) -> bool {
+            // SAFETY: same contract as `compare`.
             unsafe { compare(l, r) <= 0 }
         }
     };
@@ -218,65 +313,88 @@ macro_rules! span_fns {
 /// `ATB_SPAN_VIEW_DEFINE(, SPAN, VIEW, T)`.
 macro_rules! span_view {
     ($m:ident, $T:ty, $span:literal, $view:literal) => {
-        pub mod $m {
+        mod $m {
             use super::*;
 
-            pub mod s {
+            pub(crate) mod s {
                 use super::*;
                 span_fns!($span, Span, $T, *mut $T);
 
-                /// SAFETY: `s` must point to `size` writable elements and
-                /// `value` to one readable element.
+                /// Copies `*value` into every element, byte-wise like
+                /// upstream's `memcpy`: neither pointer needs to be aligned.
+                ///
+                /// # Safety
+                ///
+                /// `s` must be valid for writes of `size` elements and
+                /// `value` for reads of one element.
                 #[unsafe(export_name = concat!($span, "_Fill"))]
-                pub unsafe extern "C" fn fill(s: Span<$T>, value: *const $T) {
+                pub(crate) unsafe extern "C" fn fill(s: Span<$T>, value: *const $T) {
                     let s = valid(s);
                     assert!(!value.is_null(), "v != NULL");
-                    // Read first: `value` may point inside `s`.
-                    let value = unsafe { value.read() };
-                    unsafe { core::slice::from_raw_parts_mut(s.data, s.size) }.fill(value);
+                    // SAFETY: `value` is non-NULL (asserted) and readable
+                    // (caller); read before writing as it may point inside `s`.
+                    let value = unsafe { value.read_unaligned() };
+                    for i in 0..s.size {
+                        let elem = s.data.wrapping_add(i);
+                        // SAFETY: `i < size`, so `elem` is inside `s`, which
+                        // the caller guarantees writable; alignment not needed.
+                        unsafe { elem.write_unaligned(value) };
+                    }
                 }
             }
 
-            pub mod v {
+            pub(crate) mod v {
                 use super::*;
                 span_fns!($view, View, $T, *const $T);
 
                 #[unsafe(export_name = concat!($view, "_From_Span"))]
-                pub extern "C" fn from_span(s: Span<$T>) -> View<$T> {
-                    View { data: s.data.cast_const(), size: s.size }
+                pub(crate) extern "C" fn from_span(s: Span<$T>) -> View<$T> {
+                    s.into_view()
                 }
 
-                /// SAFETY: `view` must point to `size` readable elements,
-                /// `dest` to `size` writable ones and `remaining` to a
-                /// writable span.
+                /// Copies `view` into `dest`, byte-wise like upstream's
+                /// `memcpy`/`memmove`: neither pointer needs to be aligned.
+                ///
+                /// # Safety
+                ///
+                /// `view` must be valid for reads and `dest` for writes of
+                /// their `size` elements, `remaining` valid for writes.
                 #[unsafe(export_name = concat!($view, "_Copy"))]
-                pub unsafe extern "C" fn copy(
+                pub(crate) unsafe extern "C" fn copy(
                     view: View<$T>,
                     dest: Span<$T>,
                     opt: CopyOpt,
                     remaining: *mut Span<$T>,
                 ) -> bool {
                     let mut view = valid(view);
-                    let dest = super::s::valid(dest);
+                    let dest = s::valid(dest);
                     assert!(!remaining.is_null(), "remaining != NULL");
 
-                    if opt.0 & 1 != 0 {
+                    if opt.truncate() {
                         view = first(view, dest.size);
                     } else if view.size > dest.size {
                         return false;
                     }
 
-                    if opt.0 & 2 != 0 {
-                        unsafe { ptr::copy(view.data, dest.data, view.size) };
+                    let (src, dst) = (view.data.cast::<u8>(), dest.data.cast::<u8>());
+                    if opt.overlap() {
+                        // SAFETY: `view.size <= dest.size`, both are non-NULL
+                        // (asserted) and readable/writable (caller); `copy`
+                        // allows overlap and `u8` needs no alignment.
+                        unsafe { ptr::copy(src, dst, view.size_bytes()) };
                     } else {
                         assert!(
                             !is_overlapping(view, from_span(dest)),
                             "!IsOverlapping(view, dest)"
                         );
-                        unsafe { ptr::copy_nonoverlapping(view.data, dest.data, view.size) };
+                        // SAFETY: as above, and the ranges do not overlap
+                        // (asserted).
+                        unsafe { ptr::copy_nonoverlapping(src, dst, view.size_bytes()) };
                     }
 
                     let rest = dest.sub(span::shrink(dest.size, view.size, true));
+                    // SAFETY: `remaining` is non-NULL (asserted) and
+                    // writable (caller).
                     unsafe { remaining.write(rest) };
                     true
                 }
@@ -297,25 +415,26 @@ span_view!(i64_span, i64, "atb_Span_i64", "atb_View_i64");
 
 /* span/ints.h: atb_[Span|View]_<TO>_From_<FROM> ****************************/
 
-/// Reinterpret casts, as upstream: the caller is responsible for the
-/// alignment of the result before dereferencing it.
+/// Pointer casts, as upstream: dereferencing the result needs the caller to
+/// ensure its alignment (this crate's `Copy`/`Fill` do not).
 macro_rules! int_conversions {
     ($($m:ident: $from:ident -> $to:ident;)*) => {$(
         mod $m {
             use super::*;
 
+            const FROM: NonZeroUsize = nonzero_size_of::<$from>();
+            const TO: NonZeroUsize = nonzero_size_of::<$to>();
+
             #[unsafe(export_name = concat!(
                 "atb_Span_", stringify!($to), "_From_", stringify!($from)))]
-            pub extern "C" fn span(o: Span<$from>) -> Span<$to> {
-                let size = span::convert_len(o.size, size_of::<$from>(), size_of::<$to>());
-                Span { data: o.data.cast(), size }
+            pub(crate) extern "C" fn span(o: Span<$from>) -> Span<$to> {
+                Span { data: o.data.cast(), size: span::convert_len(o.size, FROM, TO) }
             }
 
             #[unsafe(export_name = concat!(
                 "atb_View_", stringify!($to), "_From_", stringify!($from)))]
-            pub extern "C" fn view(o: View<$from>) -> View<$to> {
-                let size = span::convert_len(o.size, size_of::<$from>(), size_of::<$to>());
-                View { data: o.data.cast(), size }
+            pub(crate) extern "C" fn view(o: View<$from>) -> View<$to> {
+                View { data: o.data.cast(), size: span::convert_len(o.size, FROM, TO) }
             }
         }
     )*};
@@ -336,109 +455,146 @@ int_conversions! {
 
 type StrView = View<c_char>;
 
-/// SAFETY: `other` must be a NUL-terminated string.
+/// # Safety
+///
+/// `other` must be a NUL-terminated string.
+///
+/// # Panics
+///
+/// If `other` is NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrSpan_From_NullTerminated(other: *mut c_char) -> Span<c_char> {
+pub(crate) unsafe extern "C" fn atb_StrSpan_From_NullTerminated(
+    other: *mut c_char,
+) -> Span<c_char> {
     assert!(!other.is_null(), "other != NULL");
-    let size = unsafe { core::ffi::CStr::from_ptr(other) }.count_bytes();
+    // SAFETY: non-NULL (asserted) and NUL-terminated (caller).
+    let size = unsafe { CStr::from_ptr(other) }.count_bytes();
     Span { data: other, size }
 }
 
-/// SAFETY: `other` must be a NUL-terminated string.
+/// # Safety
+///
+/// `other` must be a NUL-terminated string.
+///
+/// # Panics
+///
+/// If `other` is NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_From_NullTerminated(other: *const c_char) -> StrView {
+pub(crate) unsafe extern "C" fn atb_StrView_From_NullTerminated(other: *const c_char) -> StrView {
     assert!(!other.is_null(), "other != NULL");
-    let size = unsafe { core::ffi::CStr::from_ptr(other) }.count_bytes();
+    // SAFETY: non-NULL (asserted) and NUL-terminated (caller).
+    let size = unsafe { CStr::from_ptr(other) }.count_bytes();
     View { data: other, size }
 }
 
 /// Asserts both views are valid and returns their bytes.
 ///
-/// SAFETY: both views must point to `size` readable bytes.
-unsafe fn str_pair<'a>(s: StrView, p: StrView) -> (&'a [u8], &'a [u8]) {
+/// # Safety
+///
+/// Both views must be valid for reads of `size` bytes.
+///
+/// # Panics
+///
+/// If either view is NULL.
+unsafe fn str_pair<'a>(s: &'a StrView, p: &'a StrView) -> (&'a [u8], &'a [u8]) {
     assert!(!s.data.is_null(), "atb_StrView_IsValid(str)");
     assert!(!p.data.is_null(), "atb_StrView_IsValid(pattern)");
-    unsafe { (s.bytes(), p.bytes()) }
+    // SAFETY: non-NULL (asserted) and readable (caller).
+    let s = unsafe { s.bytes() };
+    // SAFETY: non-NULL (asserted) and readable (caller).
+    let p = unsafe { p.bytes() };
+    (s, p)
 }
 
 /// Writes `found` to the optional `where_` and returns whether it was found.
 ///
-/// SAFETY: `where_` must be NULL or writable.
+/// # Safety
+///
+/// `where_` must be NULL or valid for writes.
 unsafe fn report(found: Option<usize>, where_: *mut usize) -> bool {
-    if let (Some(pos), false) = (found, where_.is_null()) {
+    if let Some(pos) = found
+        && !where_.is_null()
+    {
+        // SAFETY: non-NULL (checked) and writable (caller).
         unsafe { where_.write(pos) };
     }
     found.is_some()
 }
 
-/// SAFETY: see [`str_pair`].
+/// Defines one `atb_StrView_*` search function.
+macro_rules! str_search {
+    ($(#[$doc:meta] $name:ident($arg:ident) => $search:expr;)*) => {$(
+        #[$doc]
+        ///
+        /// # Safety
+        ///
+        /// Both views must be valid for reads of `size` bytes, and `where_`
+        /// NULL or valid for writes.
+        #[unsafe(no_mangle)]
+        pub(crate) unsafe extern "C" fn $name(s: StrView, $arg: StrView, where_: *mut usize) -> bool {
+            // SAFETY: forwarded caller contract.
+            let (s, p) = unsafe { str_pair(&s, &$arg) };
+            let search: fn(&[u8], &[u8]) -> Option<usize> = $search;
+            // SAFETY: forwarded caller contract.
+            unsafe { report(search(s, p), where_) }
+        }
+    )*};
+}
+
+str_search! {
+    /// First occurrence of `sub`.
+    atb_StrView_Find(sub) => string::find;
+    /// Last occurrence of `sub`.
+    atb_StrView_RFind(sub) => string::rfind;
+    /// First byte that is in `pat`.
+    atb_StrView_Find_FirstOf(pat) => |s, p| string::find_first(s, p, true);
+    /// First byte that is not in `pat`.
+    atb_StrView_Find_FirstNotOf(pat) => |s, p| string::find_first(s, p, false);
+    /// Last byte that is in `pat`.
+    atb_StrView_Find_LastOf(pat) => |s, p| string::find_last(s, p, true);
+    /// Last byte that is not in `pat`.
+    atb_StrView_Find_LastNotOf(pat) => |s, p| string::find_last(s, p, false);
+}
+
+/// # Safety
+///
+/// Both views must be valid for reads of `size` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_StartsWith(s: StrView, prefix: StrView) -> bool {
-    let (s, p) = unsafe { str_pair(s, prefix) };
+pub(crate) unsafe extern "C" fn atb_StrView_StartsWith(s: StrView, prefix: StrView) -> bool {
+    // SAFETY: forwarded caller contract.
+    let (s, p) = unsafe { str_pair(&s, &prefix) };
     string::starts_with(s, p)
 }
 
-/// SAFETY: see [`str_pair`].
+/// # Safety
+///
+/// Both views must be valid for reads of `size` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_EndsWith(s: StrView, suffix: StrView) -> bool {
-    let (s, p) = unsafe { str_pair(s, suffix) };
+pub(crate) unsafe extern "C" fn atb_StrView_EndsWith(s: StrView, suffix: StrView) -> bool {
+    // SAFETY: forwarded caller contract.
+    let (s, p) = unsafe { str_pair(&s, &suffix) };
     string::ends_with(s, p)
-}
-
-/// SAFETY: see [`str_pair`] and [`report`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_Find(s: StrView, sub: StrView, where_: *mut usize) -> bool {
-    let (s, p) = unsafe { str_pair(s, sub) };
-    unsafe { report(string::find(s, p), where_) }
-}
-
-/// SAFETY: see [`str_pair`] and [`report`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_RFind(s: StrView, sub: StrView, where_: *mut usize) -> bool {
-    let (s, p) = unsafe { str_pair(s, sub) };
-    unsafe { report(string::rfind(s, p), where_) }
-}
-
-/// SAFETY: see [`str_pair`] and [`report`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_Find_FirstOf(s: StrView, pat: StrView, where_: *mut usize) -> bool {
-    let (s, p) = unsafe { str_pair(s, pat) };
-    unsafe { report(string::find_first(s, p, true), where_) }
-}
-
-/// SAFETY: see [`str_pair`] and [`report`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_Find_FirstNotOf(s: StrView, pat: StrView, where_: *mut usize) -> bool {
-    let (s, p) = unsafe { str_pair(s, pat) };
-    unsafe { report(string::find_first(s, p, false), where_) }
-}
-
-/// SAFETY: see [`str_pair`] and [`report`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_Find_LastOf(s: StrView, pat: StrView, where_: *mut usize) -> bool {
-    let (s, p) = unsafe { str_pair(s, pat) };
-    unsafe { report(string::find_last(s, p, true), where_) }
-}
-
-/// SAFETY: see [`str_pair`] and [`report`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_StrView_Find_LastNotOf(s: StrView, pat: StrView, where_: *mut usize) -> bool {
-    let (s, p) = unsafe { str_pair(s, pat) };
-    unsafe { report(string::find_last(s, p, false), where_) }
 }
 
 /* string.h *****************************************************************/
 
-fn checked_base(base: c_int) -> u32 {
-    let base = u32::try_from(base).unwrap_or(0);
-    assert!(string::base_is_valid(base), "INT_BASE_IsValid(base)");
-    base
+/// The `ATB_INT_BASE` as a [`Base`].
+///
+/// # Panics
+///
+/// If `base` is not in `2..=36`.
+fn checked_base(base: c_int) -> Base {
+    let base = u32::try_from(base).ok().and_then(Base::new);
+    assert!(base.is_some(), "INT_BASE_IsValid(base)");
+    base.unwrap_or(Base::DEC)
 }
 
 /// Shared tail of `atb_String_FromInt_[u|i]`.
 ///
-/// SAFETY: `dest` must be NULL or point to `size` writable bytes;
-/// `remaining` and `err` must be NULL or writable.
+/// # Safety
+///
+/// `dest` must be NULL or valid for writes of `size` bytes, not aliased
+/// during the call; `remaining` and `err` NULL or valid for writes.
 unsafe fn from_int(
     width: usize,
     dest: Span<c_char>,
@@ -448,29 +604,32 @@ unsafe fn from_int(
 ) -> bool {
     if dest.data.is_null() {
         // Size query: only the size of `remaining` is set, as upstream.
+        // SAFETY: `remaining` is NULL or writable (caller).
         if let Some(rem) = unsafe { remaining.as_mut() } {
             rem.size = width;
         }
         return true;
     }
-    let out = unsafe { core::slice::from_raw_parts_mut(dest.data.cast::<u8>(), dest.size) };
-    match format(out) {
-        None => {
-            unsafe { set_generic_error(err, EOVERFLOW) };
-            false
-        }
-        Some(written) => {
-            if !remaining.is_null() {
-                unsafe { remaining.write(dest.sub(span::shrink(dest.size, written, true))) };
-            }
-            true
-        }
+    // SAFETY: non-NULL (checked), writable and unaliased for `size` bytes
+    // (caller); `u8` needs no alignment.
+    let out = unsafe { slice::from_raw_parts_mut(dest.data.cast::<u8>(), dest.size) };
+    let Some(written) = format(out) else {
+        // SAFETY: `err` is NULL or writable (caller).
+        unsafe { set_generic_error(err, EOVERFLOW) };
+        return false;
+    };
+    if !remaining.is_null() {
+        // SAFETY: non-NULL (checked) and writable (caller).
+        unsafe { remaining.write(dest.sub(span::shrink(dest.size, written, true))) };
     }
+    true
 }
 
-/// SAFETY: see [`from_int`].
+/// # Safety
+///
+/// See `from_int`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_String_FromInt_u(
+pub(crate) unsafe extern "C" fn atb_String_FromInt_u(
     value: u64,
     base: c_int,
     dest: Span<c_char>,
@@ -479,12 +638,19 @@ pub unsafe extern "C" fn atb_String_FromInt_u(
 ) -> bool {
     let base = checked_base(base);
     let width = string::width_u(value, base);
-    unsafe { from_int(width, dest, remaining, err, |out| string::format_u(value, base, out)) }
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        from_int(width, dest, remaining, err, |out| {
+            string::format_u(value, base, out)
+        })
+    }
 }
 
-/// SAFETY: see [`from_int`].
+/// # Safety
+///
+/// See `from_int`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_String_FromInt_i(
+pub(crate) unsafe extern "C" fn atb_String_FromInt_i(
     value: i64,
     base: c_int,
     dest: Span<c_char>,
@@ -493,31 +659,52 @@ pub unsafe extern "C" fn atb_String_FromInt_i(
 ) -> bool {
     let base = checked_base(base);
     let width = string::width_i(value, base);
-    unsafe { from_int(width, dest, remaining, err, |out| string::format_i(value, base, out)) }
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        from_int(width, dest, remaining, err, |out| {
+            string::format_i(value, base, out)
+        })
+    }
 }
 
-/// SAFETY: `s` must be empty or point to `size` readable bytes; `base`
-/// must be writable; `remaining` and `err` NULL or writable.
+/// # Safety
+///
+/// `s` must be empty or valid for reads of `size` bytes; `base` valid for
+/// writes; `remaining` and `err` NULL or valid for writes.
+///
+/// # Panics
+///
+/// If `base` is NULL, or `s` is NULL and not empty.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_String_GetIntBase(
+pub(crate) unsafe extern "C" fn atb_String_GetIntBase(
     s: StrView,
     base: *mut c_int,
     remaining: *mut StrView,
     err: *mut Error,
 ) -> bool {
     assert!(!base.is_null(), "base != NULL");
-    match string::int_base(unsafe { bytes_or_empty(s) }) {
+    let bytes: &[u8] = if s.size == 0 {
+        &[]
+    } else {
+        assert!(!s.data.is_null(), "atb_StrView_IsValid(str)");
+        // SAFETY: non-NULL (asserted) and readable (caller).
+        unsafe { s.bytes() }
+    };
+    match string::int_base(bytes) {
         Err(e) => {
             let code = match e {
                 string::BaseError::Empty => EINVAL,
                 string::BaseError::NotANumber => EDOM,
             };
+            // SAFETY: `err` is NULL or writable (caller).
             unsafe { set_generic_error(err, code) };
             false
         }
         Ok((b, prefix)) => {
-            unsafe { base.write(b as c_int) };
+            // SAFETY: non-NULL (asserted) and writable (caller).
+            unsafe { base.write(c_int::from(b.get())) };
             if !remaining.is_null() {
+                // SAFETY: non-NULL (checked) and writable (caller).
                 unsafe { remaining.write(s.sub(span::shrink(s.size, prefix, true))) };
             }
             true
@@ -527,120 +714,132 @@ pub unsafe extern "C" fn atb_String_GetIntBase(
 
 /* ratio.h ******************************************************************/
 
-/// SAFETY: `dest` must be writable (asserted non-NULL).
-unsafe fn write_ratio<T>(dest: *mut T, value: Option<T>) -> bool {
+/// Writes `value` to `dest` when it is `Some`.
+///
+/// # Safety
+///
+/// `dest` must be valid for writes.
+///
+/// # Panics
+///
+/// If `dest` is NULL.
+unsafe fn write_out<T>(dest: *mut T, value: Option<T>) -> bool {
     assert!(!dest.is_null(), "dest != NULL");
-    match value {
-        Some(v) => {
-            unsafe { dest.write(v) };
-            true
-        }
-        None => false,
-    }
+    let Some(v) = value else { return false };
+    // SAFETY: non-NULL (asserted) and writable (caller).
+    unsafe { dest.write(v) };
+    true
 }
 
+/// `r`, checked to have a denominator.
+///
+/// # Panics
+///
+/// If `r.den == 0`.
 fn nonzero_den(r: Ratio) -> Ratio {
     assert!(r.den != 0, "ratio.den != 0");
     r
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn atb_Ratio_Tof32(r: Ratio) -> f32 {
+pub(crate) extern "C" fn atb_Ratio_Tof32(r: Ratio) -> f32 {
     let r = nonzero_den(r);
-    r.num as f32 / r.den as f32
+    #[expect(clippy::cast_precision_loss, reason = "f32 result, as upstream")]
+    let (num, den) = (r.num as f32, r.den as f32);
+    num / den
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn atb_Ratio_Tof64(r: Ratio) -> f64 {
+pub(crate) extern "C" fn atb_Ratio_Tof64(r: Ratio) -> f64 {
     let r = nonzero_den(r);
     f64::from(r.num) / f64::from(r.den)
 }
 
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Apply_u64(r: Ratio, v: u64, dest: *mut u64) -> bool {
-    let r = nonzero_den(r);
-    unsafe { write_ratio(dest, ratio::apply_u64(r, v)) }
+/// Defines `atb_Ratio_Apply_<T>`.
+macro_rules! ratio_apply {
+    ($($name:ident: $T:ty => $apply:path;)*) => {$(
+        /// # Safety
+        ///
+        /// `dest` must be valid for writes.
+        #[unsafe(no_mangle)]
+        pub(crate) unsafe extern "C" fn $name(r: Ratio, v: $T, dest: *mut $T) -> bool {
+            let r = nonzero_den(r);
+            // SAFETY: forwarded caller contract.
+            unsafe { write_out(dest, $apply(r, v)) }
+        }
+    )*};
 }
 
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Apply_u32(r: Ratio, v: u32, dest: *mut u32) -> bool {
-    let r = nonzero_den(r);
-    unsafe { write_ratio(dest, ratio::apply_u32(r, v)) }
+ratio_apply! {
+    atb_Ratio_Apply_u64: u64 => ratio::apply_u64;
+    atb_Ratio_Apply_u32: u32 => ratio::apply_u32;
+    atb_Ratio_Apply_u16: u16 => ratio::apply_u16;
+    atb_Ratio_Apply_u8: u8 => ratio::apply_u8;
 }
 
-/// SAFETY: `dest` must be writable.
+/// # Safety
+///
+/// `dest` must be valid for writes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Apply_u16(r: Ratio, v: u16, dest: *mut u16) -> bool {
-    let r = nonzero_den(r);
-    unsafe { write_ratio(dest, ratio::apply_u16(r, v)) }
+pub(crate) unsafe extern "C" fn atb_Ratio_Inv(r: Ratio, dest: *mut Ratio) -> bool {
+    // SAFETY: forwarded caller contract.
+    unsafe { write_out(dest, Some(ratio::inv(r))) }
 }
 
-/// SAFETY: `dest` must be writable.
+/// # Safety
+///
+/// `dest` must be valid for writes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Apply_u8(r: Ratio, v: u8, dest: *mut u8) -> bool {
-    let r = nonzero_den(r);
-    unsafe { write_ratio(dest, ratio::apply_u8(r, v)) }
+pub(crate) unsafe extern "C" fn atb_Ratio_Reduce(r: Ratio, dest: *mut Ratio) -> bool {
+    // SAFETY: forwarded caller contract.
+    unsafe { write_out(dest, Some(ratio::reduce(r))) }
 }
 
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Inv(r: Ratio, dest: *mut Ratio) -> bool {
-    unsafe { write_ratio(dest, Some(ratio::inv(r))) }
+/// Defines a binary `atb_Ratio_*` operation.
+macro_rules! ratio_binary {
+    ($($name:ident => $op:path;)*) => {$(
+        /// # Safety
+        ///
+        /// `dest` must be valid for writes.
+        #[unsafe(no_mangle)]
+        pub(crate) unsafe extern "C" fn $name(l: Ratio, r: Ratio, dest: *mut Ratio) -> bool {
+            // SAFETY: forwarded caller contract.
+            unsafe { write_out(dest, $op(l, r)) }
+        }
+    )*};
 }
 
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Reduce(r: Ratio, dest: *mut Ratio) -> bool {
-    unsafe { write_ratio(dest, Some(ratio::reduce(r))) }
+ratio_binary! {
+    atb_Ratio_Add => ratio::add;
+    atb_Ratio_Sub => ratio::sub;
+    atb_Ratio_Mul => ratio::mul;
+    atb_Ratio_Div => ratio::div;
 }
 
-/// SAFETY: `dest` must be writable.
+/// # Safety
+///
+/// `dest` must be valid for writes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Add(l: Ratio, r: Ratio, dest: *mut Ratio) -> bool {
-    unsafe { write_ratio(dest, ratio::add(l, r)) }
-}
-
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Sub(l: Ratio, r: Ratio, dest: *mut Ratio) -> bool {
-    unsafe { write_ratio(dest, ratio::sub(l, r)) }
-}
-
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Mul(l: Ratio, r: Ratio, dest: *mut Ratio) -> bool {
-    unsafe { write_ratio(dest, ratio::mul(l, r)) }
-}
-
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Div(l: Ratio, r: Ratio, dest: *mut Ratio) -> bool {
-    unsafe { write_ratio(dest, ratio::div(l, r)) }
-}
-
-/// SAFETY: `dest` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Ratio_Compare(l: Ratio, r: Ratio, dest: *mut c_int) -> bool {
-    unsafe { write_ratio(dest, ratio::compare(l, r).map(|o| o as c_int)) }
+pub(crate) unsafe extern "C" fn atb_Ratio_Compare(l: Ratio, r: Ratio, dest: *mut c_int) -> bool {
+    let ord = ratio::compare(l, r).map(|o| c_int::from(o as i8));
+    // SAFETY: forwarded caller contract.
+    unsafe { write_out(dest, ord) }
 }
 
 /* time.h *******************************************************************/
 
-/// `struct timespec`.
-/// shortcut: assumes LP64 (`time_t` and `long` are 64-bit), true on 64-bit
-/// macOS/Linux; revisit for 32-bit targets.
+/// `struct timespec`. LP64 only (`time_t` and `long` are 64-bit), checked by
+/// the size assertion at the top of this file.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Timespec {
+pub(crate) struct Timespec {
     tv_sec: c_long,
     tv_nsec: c_long,
 }
 
 /// `struct atb_Time_RetryPredicate`.
 #[repr(C)]
-pub struct RetryPredicate {
+pub(crate) struct RetryPredicate {
     function: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
     args: *mut c_void,
 }
@@ -651,42 +850,70 @@ unsafe extern "C" {
     fn free(ptr: *mut c_void);
 }
 
-/// SAFETY: `self_` must be writable.
+/// # Safety
+///
+/// `self_` must be valid for writes.
+///
+/// # Panics
+///
+/// If `self_` is NULL or `to_sec.den == 0`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_timespec_Set(self_: *mut Timespec, stamp: u64, to_sec: Ratio) -> bool {
+pub(crate) unsafe extern "C" fn atb_timespec_Set(
+    self_: *mut Timespec,
+    stamp: u64,
+    to_sec: Ratio,
+) -> bool {
     assert!(!self_.is_null(), "self != NULL");
     assert!(to_sec.den != 0, "to_sec.den != 0");
-    match time::timespec_from(stamp, to_sec) {
-        Some((tv_sec, tv_nsec)) => {
-            unsafe { self_.write(Timespec { tv_sec, tv_nsec }) };
-            true
-        }
-        None => false,
-    }
+    let Some((sec, nsec)) = time::timespec_from(stamp, to_sec) else {
+        return false;
+    };
+    let ts = Timespec {
+        tv_sec: sec,
+        tv_nsec: nsec,
+    };
+    // SAFETY: non-NULL (asserted) and writable (caller).
+    unsafe { self_.write(ts) };
+    true
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn atb_timespec_Compare(l: Timespec, r: Timespec) -> c_int {
-    (l.tv_sec, l.tv_nsec).cmp(&(r.tv_sec, r.tv_nsec)) as c_int
+pub(crate) extern "C" fn atb_timespec_Compare(l: Timespec, r: Timespec) -> c_int {
+    let ord = (l.tv_sec, l.tv_nsec).cmp(&(r.tv_sec, r.tv_nsec));
+    c_int::from(ord as i8)
 }
 
-/// SAFETY: `predicate.function` must be safe to call with `predicate.args`.
+/// # Safety
+///
+/// `predicate.function` must be safe to call with `predicate.args`.
+///
+/// # Panics
+///
+/// If `predicate.function` is NULL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn atb_Time_RetryCall(predicate: RetryPredicate, mut count: usize, delay: Timespec) -> bool {
+pub(crate) unsafe extern "C" fn atb_Time_RetryCall(
+    predicate: RetryPredicate,
+    mut count: usize,
+    delay: Timespec,
+) -> bool {
+    assert!(predicate.function.is_some(), "predicate.function != NULL");
     let Some(f) = predicate.function else {
-        panic!("predicate.function != NULL");
+        return false;
     };
     // Any non-positive delay cancels the retries.
     if (delay.tv_sec, delay.tv_nsec) <= (0, 0) {
         count = 0;
     }
+    // SAFETY: callable with `args` (caller).
     let mut ok = unsafe { f(predicate.args) };
     while !ok && count != 0 {
         count -= 1;
         // TODO (upstream): handle EINTR.
-        if unsafe { nanosleep(&delay, ptr::null_mut()) } == -1 {
+        // SAFETY: `delay` is a valid timespec and `rem` may be NULL.
+        if unsafe { nanosleep(&raw const delay, ptr::null_mut()) } == -1 {
             break;
         }
+        // SAFETY: callable with `args` (caller).
         ok = unsafe { f(predicate.args) };
     }
     ok
@@ -696,7 +923,7 @@ pub unsafe extern "C" fn atb_Time_RetryCall(predicate: RetryPredicate, mut count
 
 /// `struct atb_Allocator`.
 #[repr(C)]
-pub struct Allocator {
+pub(crate) struct Allocator {
     data: *mut c_void,
     delete: Option<unsafe extern "C" fn(*mut c_void)>,
     alloc: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut Error) -> *mut c_void>,
@@ -704,18 +931,33 @@ pub struct Allocator {
 }
 
 struct SharedAllocator(Allocator);
-// SAFETY: immutable, and `data` is NULL.
+// SAFETY: never mutated, and its only pointer (`data`) is NULL.
 unsafe impl Sync for SharedAllocator {}
 
-unsafe extern "C" fn default_alloc(_: *mut c_void, orig: *mut c_void, size: usize, err: *mut Error) -> *mut c_void {
+/// # Safety
+///
+/// `orig` must be NULL or a live pointer from this allocator; `err` NULL or
+/// valid for writes.
+unsafe extern "C" fn default_alloc(
+    _: *mut c_void,
+    orig: *mut c_void,
+    size: usize,
+    err: *mut Error,
+) -> *mut c_void {
+    // SAFETY: `orig` is NULL or from `realloc` (caller).
     let mem = unsafe { realloc(orig, size) };
     if mem.is_null() {
+        // SAFETY: `err` is NULL or writable (caller).
         unsafe { set_generic_error(err, ENOMEM) };
     }
     mem
 }
 
+/// # Safety
+///
+/// `mem` must be NULL or a live pointer from this allocator.
 unsafe extern "C" fn default_release(_: *mut c_void, mem: *mut c_void, _: *mut Error) -> bool {
+    // SAFETY: `mem` is NULL or from `realloc` (caller).
     unsafe { free(mem) };
     true
 }
@@ -728,6 +970,9 @@ static DEFAULT_ALLOCATOR: SharedAllocator = SharedAllocator(Allocator {
 });
 
 #[unsafe(no_mangle)]
-pub extern "C" fn atb_DefaultAllocator() -> *const Allocator {
-    &DEFAULT_ALLOCATOR.0
+pub(crate) extern "C" fn atb_DefaultAllocator() -> *const Allocator {
+    &raw const DEFAULT_ALLOCATOR.0
 }
+
+#[cfg(test)]
+mod tests;

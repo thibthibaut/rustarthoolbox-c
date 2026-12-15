@@ -79,8 +79,8 @@ TEST(AtbTimeTest, Set) {
 
 TEST(AtbTimeDeathTest, Set) {
   timespec ts;
-  EXPECT_DEBUG_DEATH({ atb_timespec_Set(nullptr, 0, {1, 1}); }, "self != NULL");
-  EXPECT_DEBUG_DEATH({ atb_timespec_Set(&ts, 0, {1, 0}); }, "den != 0");
+  EXPECT_DEATH({ atb_timespec_Set(nullptr, 0, {1, 1}); }, "self != NULL");
+  EXPECT_DEATH({ atb_timespec_Set(&ts, 0, {1, 0}); }, "den != 0");
 }
 
 TEST(AtbTimeTest, Compare) {
@@ -262,7 +262,7 @@ TEST(AtbTimeTest, RetryCall) {
 }
 
 TEST(AtbTimeDeathTest, RetryCall) {
-  EXPECT_DEBUG_DEATH(atb_Time_RetryCall({nullptr, nullptr}, 0, {});
+  EXPECT_DEATH(atb_Time_RetryCall({nullptr, nullptr}, 0, {});
                      , "function != NULL");
 }
 

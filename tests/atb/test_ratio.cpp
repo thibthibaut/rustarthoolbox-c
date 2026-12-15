@@ -14,8 +14,8 @@ TEST(AtbRatioTest, Tof) {
 }
 
 TEST(AtbRatioDeathTest, Tof) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Tof32(atb_Ratio{1, 0}), "ratio.den != 0");
-  EXPECT_DEBUG_DEATH(atb_Ratio_Tof64(atb_Ratio{1, 0}), "ratio.den != 0");
+  EXPECT_DEATH(atb_Ratio_Tof32(atb_Ratio{1, 0}), "ratio.den != 0");
+  EXPECT_DEATH(atb_Ratio_Tof64(atb_Ratio{1, 0}), "ratio.den != 0");
 }
 
 template <class T>
@@ -247,7 +247,7 @@ TEST(AtbRatioTest, Inv) {
 }
 
 TEST(AtbRatioDeathTest, Inv) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Inv(atb_Ratio{1, 1}, nullptr), "dest != NULL");
+  EXPECT_DEATH(atb_Ratio_Inv(atb_Ratio{1, 1}, nullptr), "dest != NULL");
 }
 
 TEST(AtbRatioTest, Reduce) {
@@ -279,7 +279,7 @@ TEST(AtbRatioTest, Reduce) {
 }
 
 TEST(AtbRatioDeathTest, Reduce) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Reduce(atb_Ratio{1, 1}, nullptr),
+  EXPECT_DEATH(atb_Ratio_Reduce(atb_Ratio{1, 1}, nullptr),
                      "dest != NULL");
 }
 
@@ -348,10 +348,10 @@ TEST(AtbRatioTest, Add) {
 }
 
 TEST(AtbRatioDeathTest, Add) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Add(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
+  EXPECT_DEATH(atb_Ratio_Add(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
                      "dest != NULL");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_Ratio_Add(atb_Ratio{k_max, 1}, atb_Ratio{1, 1}, nullptr),
       "dest != NULL");
 }
@@ -417,10 +417,10 @@ TEST(AtbRatioTest, Sub) {
 }
 
 TEST(AtbRatioDeathTest, Sub) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Sub(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
+  EXPECT_DEATH(atb_Ratio_Sub(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
                      "dest != NULL");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_Ratio_Sub(atb_Ratio{k_min, 1}, atb_Ratio{k_max, 1}, nullptr),
       "dest != NULL");
 }
@@ -486,10 +486,10 @@ TEST(AtbRatioTest, Mul) {
 }
 
 TEST(AtbRatioDeathTest, Mul) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Mul(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
+  EXPECT_DEATH(atb_Ratio_Mul(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
                      "dest != NULL");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_Ratio_Mul(atb_Ratio{k_max, 1}, atb_Ratio{2, 1}, nullptr),
       "dest != NULL");
 }
@@ -555,10 +555,10 @@ TEST(AtbRatioTest, Div) {
 }
 
 TEST(AtbRatioDeathTest, Div) {
-  EXPECT_DEBUG_DEATH(atb_Ratio_Div(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
+  EXPECT_DEATH(atb_Ratio_Div(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
                      "dest != NULL");
 
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_Ratio_Div(atb_Ratio{2, 1}, atb_Ratio{2, k_max}, nullptr),
       "dest != NULL");
 }
@@ -673,11 +673,11 @@ TEST(AtbRatioTest, Comparisons) {
 }
 
 TEST(AtbRatioDeathTest, Comparisons) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_Ratio_Compare(atb_Ratio{1, 1}, atb_Ratio{1, 1}, nullptr),
       "dest != NULL");
 
-  EXPECT_DEBUG_DEATH(atb_Ratio_Compare(atb_Ratio{k_max, k_max},
+  EXPECT_DEATH(atb_Ratio_Compare(atb_Ratio{k_max, k_max},
                                        atb_Ratio{k_max, k_min}, nullptr),
                      "dest != NULL");
 }

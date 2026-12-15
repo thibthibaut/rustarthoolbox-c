@@ -12,15 +12,15 @@ TEST(AtbStringDeathTest, FromInt) {
   char str[50];
   const atb_StrSpan dest = atb_AnySpan_From_Array(str);
 
-  EXPECT_DEBUG_DEATH(atb_String_FromInt_u(12345, (ATB_INT_BASE)37, dest,
+  EXPECT_DEATH(atb_String_FromInt_u(12345, (ATB_INT_BASE)37, dest,
                                           nullptr, K_ATB_ERROR_IGNORED),
                      "IsValid\\(base\\)");
 
-  EXPECT_DEBUG_DEATH(atb_String_FromInt_u(12345, (ATB_INT_BASE)1, dest, nullptr,
+  EXPECT_DEATH(atb_String_FromInt_u(12345, (ATB_INT_BASE)1, dest, nullptr,
                                           K_ATB_ERROR_IGNORED),
                      "IsValid\\(base\\)");
 
-  EXPECT_DEBUG_DEATH(atb_String_FromInt_u(12345, (ATB_INT_BASE)(-1), dest,
+  EXPECT_DEATH(atb_String_FromInt_u(12345, (ATB_INT_BASE)(-1), dest,
                                           nullptr, K_ATB_ERROR_IGNORED),
                      "IsValid\\(base\\)");
 }
@@ -179,7 +179,7 @@ TEST(AtbStringTest, FromInt) {
 }
 
 TEST(AtbStringDeathTest, GetIntBase) {
-  EXPECT_DEBUG_DEATH(
+  EXPECT_DEATH(
       atb_String_GetIntBase(atb_StrView_From_StrLiteral("3058u018u"), nullptr,
                             nullptr, K_ATB_ERROR_IGNORED),
       "base != NULL");

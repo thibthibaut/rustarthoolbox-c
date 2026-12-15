@@ -2,6 +2,7 @@
 name = "rustarthoolbox-c"
 version = "0.0.1"
 edition = "2024"
+rust-version = "1.88"
 license = "Apache-2.0"
 description = "Rust rewrite of arthoolbox-c, exposing the same C ABI"
 
@@ -14,3 +15,43 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+# Lint policy: every group or lint below is a warning, and `scripts/check.sh`
+# (run by the pre-commit hook in .githooks/) turns warnings into errors.
+[lints.rust]
+unsafe_code = "deny"            # only `ffi` opts out, in lib.rs
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Restriction lints, cherry-picked (the group is not meant to be enabled whole).
+# Unsafe hygiene
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+# Panics that could abort through the C ABI
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+todo = "warn"
+unimplemented = "warn"
+missing_assert_message = "warn"
+# Hygiene
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+mem_forget = "warn"
+exit = "warn"
+std_instead_of_core = "warn"
+string_slice = "warn"
+fn_to_numeric_cast_any = "warn"
