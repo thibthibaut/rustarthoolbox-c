@@ -600,7 +600,7 @@ unsafe fn from_int(
     dest: Span<c_char>,
     remaining: *mut Span<c_char>,
     err: *mut Error,
-    format: impl FnOnce(&mut [u8]) -> Option<usize>,
+    write: impl FnOnce(&mut [u8]),
 ) -> bool {
     if dest.data.is_null() {
         // Size query: only the size of `remaining` is set, as upstream.
@@ -613,11 +613,13 @@ unsafe fn from_int(
     // SAFETY: non-NULL (checked), writable and unaliased for `size` bytes
     // (caller); `u8` needs no alignment.
     let out = unsafe { slice::from_raw_parts_mut(dest.data.cast::<u8>(), dest.size) };
-    let Some(written) = format(out) else {
+    let Some(digits) = out.get_mut(..width) else {
         // SAFETY: `err` is NULL or writable (caller).
         unsafe { set_generic_error(err, EOVERFLOW) };
         return false;
     };
+    write(digits);
+    let written = width;
     if !remaining.is_null() {
         // SAFETY: non-NULL (checked) and writable (caller).
         unsafe { remaining.write(dest.sub(span::shrink(dest.size, written, true))) };
@@ -641,7 +643,7 @@ pub(crate) unsafe extern "C" fn atb_String_FromInt_u(
     // SAFETY: forwarded caller contract.
     unsafe {
         from_int(width, dest, remaining, err, |out| {
-            string::format_u(value, base, out)
+            string::write_u(value, base, out);
         })
     }
 }
@@ -662,7 +664,7 @@ pub(crate) unsafe extern "C" fn atb_String_FromInt_i(
     // SAFETY: forwarded caller contract.
     unsafe {
         from_int(width, dest, remaining, err, |out| {
-            string::format_i(value, base, out)
+            string::write_i(value, base, out);
         })
     }
 }

@@ -39,12 +39,25 @@ impl Base {
 
 /// Number of digits of `value` in `base`.
 #[must_use]
-pub fn width_u(mut value: u64, base: Base) -> usize {
+pub fn width_u(value: u64, base: Base) -> usize {
+    // Bits needed to write `value` (at least one digit, even for 0).
+    let bits = (u64::BITS - (value | 1).leading_zeros()) as usize;
+    match base.0 {
+        2 => bits,
+        8 => bits.div_ceil(3),
+        16 => bits.div_ceil(4),
+        10 => value.checked_ilog10().map_or(1, |log| log as usize + 1),
+        _ => width_radix(value, base.wide()),
+    }
+}
+
+/// Digit count by repeated division, for any radix >= 2.
+fn width_radix(mut value: u64, radix: u64) -> usize {
     let mut width = 1;
-    value /= base.wide();
+    value /= radix;
     while value != 0 {
         width += 1;
-        value /= base.wide();
+        value /= radix;
     }
     width
 }
@@ -55,18 +68,55 @@ pub fn width_i(value: i64, base: Base) -> usize {
     usize::from(value < 0) + width_u(value.unsigned_abs(), base)
 }
 
-/// Fills all of `dest` with the low `dest.len()` digits of `value`.
-fn write_digits(mut value: u64, base: Base, dest: &mut [u8]) {
+/// Fills all of `dest` with the low `dest.len()` digits of `value`. The
+/// common bases get their own copy so the divisor is a constant (a shift or
+/// a multiply instead of a hardware division).
+fn write_digits(value: u64, base: Base, dest: &mut [u8]) {
+    match base.0 {
+        2 => write_radix::<2>(value, dest),
+        8 => write_radix::<8>(value, dest),
+        10 => write_radix::<10>(value, dest),
+        16 => write_radix::<16>(value, dest),
+        _ => write_radix_dyn(value, base.wide(), dest),
+    }
+}
+
+fn write_radix<const RADIX: u64>(value: u64, dest: &mut [u8]) {
+    write_radix_dyn(value, RADIX, dest);
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "must inline into `write_radix` so the radix is a constant"
+)]
+#[inline(always)]
+fn write_radix_dyn(mut value: u64, radix: u64, dest: &mut [u8]) {
     for byte in dest.iter_mut().rev() {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a remainder of division by base is < 36"
         )]
-        let digit = (value % base.wide()) as usize;
+        let digit = (value % radix) as usize;
         #[expect(clippy::indexing_slicing, reason = "digit < base <= 36 = DIGITS.len()")]
         let ascii = DIGITS[digit];
         *byte = ascii;
-        value /= base.wide();
+        value /= radix;
+    }
+}
+
+/// Writes `value` into exactly `dest`, which must be [`width_u`] long.
+pub fn write_u(value: u64, base: Base, dest: &mut [u8]) {
+    write_digits(value, base, dest);
+}
+
+/// Writes `value` into exactly `dest`, which must be [`width_i`] long.
+pub fn write_i(value: i64, base: Base, dest: &mut [u8]) {
+    match dest.split_first_mut() {
+        Some((sign, digits)) if value < 0 => {
+            *sign = b'-';
+            write_digits(value.unsigned_abs(), base, digits);
+        }
+        _ => write_digits(value.unsigned_abs(), base, dest),
     }
 }
 
@@ -75,7 +125,7 @@ fn write_digits(mut value: u64, base: Base, dest: &mut [u8]) {
 #[must_use]
 pub fn format_u(value: u64, base: Base, dest: &mut [u8]) -> Option<usize> {
     let width = width_u(value, base);
-    write_digits(value, base, dest.get_mut(..width)?);
+    write_u(value, base, dest.get_mut(..width)?);
     Some(width)
 }
 
@@ -84,14 +134,7 @@ pub fn format_u(value: u64, base: Base, dest: &mut [u8]) -> Option<usize> {
 #[must_use]
 pub fn format_i(value: i64, base: Base, dest: &mut [u8]) -> Option<usize> {
     let width = width_i(value, base);
-    let out = dest.get_mut(..width)?;
-    match out.split_first_mut() {
-        Some((sign, digits)) if value < 0 => {
-            *sign = b'-';
-            write_digits(value.unsigned_abs(), base, digits);
-        }
-        _ => write_digits(value.unsigned_abs(), base, out),
-    }
+    write_i(value, base, dest.get_mut(..width)?);
     Some(width)
 }
 
@@ -249,5 +292,32 @@ mod tests {
         assert_eq!(find_last(b"hello", b"l", true), Some(3));
         assert_eq!(find_last(b"hello", b"o", false), Some(3));
         assert_eq!(find_last(b"hello", b"", false), None);
+    }
+
+    #[test]
+    fn fast_paths_match_division() {
+        let mut values = vec![0, 1, u64::MAX, u64::MAX - 1];
+        for shift in 0..64 {
+            let p = 1u64 << shift;
+            values.extend([p - 1, p, p + 1]);
+        }
+        let mut ten = 1u64;
+        while let Some(next) = ten.checked_mul(10) {
+            values.extend([ten - 1, ten, ten + 1]);
+            ten = next;
+        }
+        values.extend([ten - 1, ten, ten + 1]);
+        for radix in 2..=36 {
+            let base = Base::new(radix).unwrap();
+            for &v in &values {
+                let width = width_u(v, base);
+                assert_eq!(width, width_radix(v, u64::from(radix)), "{v} base {radix}");
+                let mut fast = [0u8; 64];
+                let mut slow = [0u8; 64];
+                write_u(v, base, &mut fast[..width]);
+                write_radix_dyn(v, u64::from(radix), &mut slow[..width]);
+                assert_eq!(fast, slow, "{v} base {radix}");
+            }
+        }
     }
 }
