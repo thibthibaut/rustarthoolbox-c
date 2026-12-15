@@ -1,0 +1,16 @@
+[package]
+name = "rustarthoolbox-c"
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+description = "Rust rewrite of arthoolbox-c, exposing the same C ABI"
+
+[lib]
+name = "rustarthoolbox_c"
+crate-type = ["staticlib", "rlib"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
