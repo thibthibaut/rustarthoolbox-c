@@ -1,4 +1,5 @@
 #include "test_compare.hpp"
+#include <iomanip> /* std::quoted */
 
 namespace atb {
 namespace {

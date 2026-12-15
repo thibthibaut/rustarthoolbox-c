@@ -1,4 +1,5 @@
 #include "test_span_string.hpp"
+#include <iomanip> /* std::quoted */
 
 using namespace std::string_view_literals;
 
