@@ -10,7 +10,7 @@ Status:
 | `span::first` | exact result, no panic | done |
 | `span::last` | exact result, no panic, no wrap | done |
 | `span::shrink` | exact result, no panic, no wrap | done |
-| `span::slice` | exact result, no panic | todo (`sorry`) |
+| `span::slice` | exact result, no panic | done |
 | `span::convert_len` | exact result, never divides by zero | todo (`sorry`) |
 
 `Spec.lean` also proves that the exact results keep every range inside

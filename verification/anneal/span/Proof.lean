@@ -138,6 +138,25 @@ private theorem args3b {q : Query} {b : Body}
   subst hx hy hf
   exact ⟨x, y, f, hC0, hTx, hTy⟩
 
+/-- Arguments of a body taking `(usize, usize, usize)`. -/
+private theorem args3 {q : Query} {b : Body}
+    (h : checkArgsMatchV2 q.args ((b.locals.drop 1).take b.argumentCount) = true)
+    (hTys : (b.locals.drop 1).take b.argumentCount = [usizeTy, usizeTy, usizeTy]) :
+    ∃ x y z : BitVec 128, q.args = [uv x, uv y, uv z] ∧
+      truncateBits .isize x = x ∧ truncateBits .isize y = y ∧
+      truncateBits .isize z = z := by
+  rw [hTys] at h
+  let ⟨v0, r0, hC0, hv0, hR0⟩ := checkArgsMatchV2_cons_iff.mp h
+  let ⟨v1, r1, hC1, hv1, hR1⟩ := checkArgsMatchV2_cons_iff.mp hR0
+  let ⟨v2, r2, hC2, hv2, hR2⟩ := checkArgsMatchV2_cons_iff.mp hR1
+  have hNil := checkArgsMatchV2_nil_iff.mp hR2
+  subst hNil hC2 hC1
+  let ⟨x, hx, hTx⟩ := checkValV2_int_iff.mp hv0
+  let ⟨y, hy, hTy⟩ := checkValV2_int_iff.mp hv1
+  let ⟨z, hz, hTz⟩ := checkValV2_int_iff.mp hv2
+  subst hx hy hz
+  exact ⟨x, y, z, hC0, hTx, hTy, hTz⟩
+
 /-- Turn a deterministic run into a satisfied contract. -/
 private theorem post_of_runs {defId : Nat} {q : Query} {s₀ : State} {out : TerminalOut}
     {post : TerminalOut → Prop}
@@ -400,8 +419,127 @@ private theorem shrink_contract :
   · rfl
   · exact hMin
 
+/-! ## `span::slice` (body 3, calls `shrink`) -/
+
+private noncomputable abbrev prg3 : Program := entryProgForBody Captured.program 3
+
+/-- The caller frame of `slice` while `shrink` runs. -/
+private abbrev sliceCaller (bl bo bc : BitVec 128) : FrameState :=
+  frameV2 3 0 5 [N, I (uv bl), I (uv bo), I (uv bc), D, D, N, N, N, D, D, D, D]
+
+private theorem slice_runs {cm : CallerMemory} {bl bo bc bm bk : BitVec 128}
+    (hCM : validCallerMemory cm = true)
+    (hTl : truncateBits .isize bl = bl) (hTo : truncateBits .isize bo = bo)
+    (hTc : truncateBits .isize bc = bc)
+    (hTm : truncateBits .isize bm = bm) (hle : bm.toNat ≤ bl.toNat)
+    (hCall1 : execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm)
+        (.cmpMin .isize false) [(usizeTy, uv bo), (usizeTy, uv bl)] usizeTy =
+      .ok (uv bm) (entryMemoryWithCaller cm))
+    (hTk : truncateBits .isize bk = bk)
+    (hCall2 : execCoreCallOpWithMemOutcome (entryMemoryWithCaller cm)
+        (.cmpMin .isize false)
+        [(usizeTy, uv bc), (usizeTy, uv (BitVec.ofNat 128 (bl.toNat - bm.toNat)))] usizeTy =
+      .ok (uv bk) (entryMemoryWithCaller cm)) :
+    RunsV2 prg3 (fun o => o = .returned ⟨.tuple [uv bm, uv bk], cm⟩)
+      (stateV2 (frameV2 3 0 0 [N, I (uv bl), I (uv bo), I (uv bc), D, D, D, D, D, D, D, D, D])
+        cm (entryMemoryWithCaller cm)) := by
+  have hdLt : bl.toNat - bm.toNat < M64 :=
+    Nat.lt_of_le_of_lt (Nat.sub_le _ _) (lt_of_trunc hTl)
+  have hTd := trunc_ofNat hdLt
+  have hBool : checkValV2 (.bool true) .bool = true := rfl
+  exact
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTl) rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTo) rfl rfl)) <|
+    -- call `shrink(len, offset, true)`
+    runsV2_step (evalStepV2_call_ok_imm (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      rfl rfl rfl
+      (checkArgsMatchV2_cons_iff.mpr ⟨_, _, rfl, chk_usize hTl,
+        checkArgsMatchV2_cons_iff.mpr ⟨_, _, rfl, chk_usize hTo,
+          checkArgsMatchV2_cons_iff.mpr ⟨_, _, rfl, rfl, rfl⟩⟩⟩)
+      rfl rfl rfl rfl rfl rfl) <|
+    -- inside `shrink`
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTo) rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTl) rfl rfl)) <|
+    runsV2_step (evalStepV2_coreCall_ok rfl rfl rfl rfl rfl rfl rfl rfl
+      hCall1 (writePlaceV2_immediate_ok (chk_usize hTm) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok hBool rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTm) rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTl) rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTm) rfl rfl)) <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl (sub_rv2 (f := true) (bo := bm) hTl hTm hle)
+      (writePlaceDestV2_immediate_ok (chk_usize hTd) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local_callers rfl rfl rfl rfl (agg_ok hTm hTd rfl)
+      (writePlaceDestV2_immediate_ok (chk_tuple hTm hTd) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+    -- return into `slice`
+    runsV2_step (evalStepV2_return_call_ok rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      rfl rfl rfl rfl rfl rfl (writePlaceV2_immediate_ok (chk_tuple hTm hTd) rfl rfl)) <|
+    -- back in `slice`
+    runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (chk_usize hTm) rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok (chk_usize hTd) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTm) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTc) rfl rfl)) <|
+    runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl
+      (evalRvalueV2_use_copy_ok rfl rfl rfl) (writePlaceDestV2_immediate_ok (chk_usize hTd) rfl rfl)) <|
+    runsV2_step (evalStepV2_coreCall_ok (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl
+      hCall2 (writePlaceV2_immediate_ok (chk_usize hTk) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl (agg_ok hTm hTk rfl)
+      (writePlaceDestV2_immediate_ok (chk_tuple hTm hTk) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_done (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+
+private theorem slice_contract :
+    BodySatisfiesSafeContractV2 Captured.program 3 Captured.body_3
+      (Spec.total Spec.slicePost) := by
+  refine ⟨rfl, by unfold BodyStaticAdmittedV2; decide, fun q hValid _ => ?_⟩
+  let ⟨bl, bo, bc, hArgs, hTl, hTo, hTc⟩ := args3 hValid.2.1 rfl
+  let ctx : BodyCtx := ⟨Captured.program, 3, Captured.body_3⟩
+  have hInit := ctx.initStateV2_ok_frameV2 rfl (by unfold BodyStaticAdmittedV2; decide) hValid
+  rw [hArgs] at hInit
+  let m := entryMemoryWithCaller q.callerMem
+  let ⟨bm, hTm, hMin1, hCall1⟩ := cmpMin_spec m hTo hTl
+  have hle : bm.toNat ≤ bl.toNat := by rw [hMin1]; exact Nat.min_le_right _ _
+  have hdLt : bl.toNat - bm.toNat < M64 :=
+    Nat.lt_of_le_of_lt (Nat.sub_le _ _) (lt_of_trunc hTl)
+  let ⟨bk, hTk, hMin2, hCall2⟩ := cmpMin_spec m hTc (trunc_ofNat hdLt)
+  refine post_of_runs hInit
+    (slice_runs hValid.1 hTl hTo hTc hTm hle hCall1 hTk hCall2) ?_
+  unfold SafeContractV2.post Spec.total Spec.slicePost Spec.returnsRange
+  dsimp only
+  rw [hArgs]
+  refine ⟨rfl, ⟨rfl, rfl, hMin1⟩, ⟨rfl, rfl, ?_⟩⟩
+  rw [hMin2, toNat_ofNat hdLt, hMin1]
+
 public theorem verify : Expected.claim := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, by decide, ?_, first_contract, last_contract, shrink_contract, sorry, sorry⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, by decide, ?_, first_contract, last_contract, shrink_contract, slice_contract, sorry⟩
   sorry
 
 end Proof
